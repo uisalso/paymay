@@ -1,0 +1,2 @@
+e83861577e10223a13b488dbfe72e65d43f6d6cfa892b2d1cf649b3921baba81  paymay-server-1.0.0.zip
+dda85d205bb68dfa0ddba1c507964e7d9b87bc5f4c3ae1a9591f8156c5aec7cc  paymay-client-1.0.0.zip
