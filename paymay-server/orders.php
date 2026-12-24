@@ -238,6 +238,7 @@ function paymay_create_payment(WP_REST_Request $request)
     $digest = hash_hmac('sha256', 'paymay-order:' . $client['id'] . ':' . $external_id, wp_salt('auth'));
     $order_key = paymay_wc_order_key($digest);
     $lock = 'paymay_' . substr(hash('sha256', $wpdb->prefix . ':' . $digest), 0, 52);
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory locks must be executed on this connection.
     $locked = (string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock));
     if ($locked !== '1') {
         return paymay_error('payment_unavailable', 'Try again with the same external ID.', 503);
@@ -329,6 +330,7 @@ function paymay_create_payment(WP_REST_Request $request)
         wc_get_logger()->error('Could not create or recover a payment order.', ['source' => 'paymay']);
         return paymay_error('payment_unavailable', 'Could not create the payment. Retry with the same external ID.', 503);
     } finally {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the connection's advisory lock.
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
 }

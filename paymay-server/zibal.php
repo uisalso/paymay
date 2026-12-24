@@ -5,8 +5,7 @@ defined('ABSPATH') || exit;
 function paymay_zibal_start(WC_Order $order, WC_Payment_Gateway $gateway): void
 {
     $active_url = paymay_zibal_active_url($order);
-    if ($active_url !== '') {
-        wp_redirect($active_url, 303, 'Paymay');
+    if ($active_url !== '' && paymay_redirect_to_validated_url($active_url)) {
         exit;
     }
 
@@ -57,6 +56,8 @@ function paymay_zibal_receipt_tls(int $order_id): void
     }
 }
 
+// Zibal's server callback has no WordPress session. The matching order key and Zibal's own verification authorize it.
+// phpcs:disable WordPress.Security.NonceVerification.Recommended
 function paymay_zibal_callback_tls(): void
 {
     if (isset($_GET['wc_order']) && is_string($_GET['wc_order']) && paymay_zibal_callback_order(absint($_GET['wc_order']))) {
@@ -67,7 +68,7 @@ function paymay_zibal_callback_tls(): void
 function paymay_zibal_callback_order(int $order_id): ?WC_Order
 {
     $order = wc_get_order($order_id);
-    $key = isset($_GET['key']) && is_string($_GET['key']) ? wp_unslash($_GET['key']) : '';
+    $key = isset($_GET['key']) && is_string($_GET['key']) ? sanitize_text_field(wp_unslash($_GET['key'])) : '';
     return $order instanceof WC_Order && $order->get_meta('_paymay_id')
         && $order->get_payment_method() === 'WC_Gateway_Zibal'
         && $key !== '' && hash_equals($order->get_order_key(), $key) ? $order : null;
@@ -81,7 +82,7 @@ function paymay_zibal_failed_return(int $order_id, $transaction_id, $fault): voi
     }
     $failed = in_array((string) $fault, ['payment_cancelled', '202'], true);
     if ((string) $fault === '202' && isset($_GET['trackId']) && is_string($_GET['trackId'])) {
-        $track = wp_unslash($_GET['trackId']);
+        $track = sanitize_text_field(wp_unslash($_GET['trackId']));
         if ($track === (string) $order->get_meta('_zibal_track_id')) {
             $order->update_meta_data('_paymay_zibal_retry_track', $track);
             $order->save_meta_data();
@@ -99,3 +100,4 @@ function paymay_zibal_failed_return(int $order_id, $transaction_id, $fault): voi
         }, PHP_INT_MAX);
     }
 }
+// phpcs:enable WordPress.Security.NonceVerification.Recommended

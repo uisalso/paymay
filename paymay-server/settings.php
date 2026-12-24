@@ -28,10 +28,8 @@ function paymay_admin_order_details(WC_Order $order): void
     echo '</div>';
 }
 
-function paymay_admin_webhook_settings(array $client = []): array
+function paymay_admin_webhook_settings(string $url, string $secret, array $client = []): array
 {
-    $url = trim(wp_unslash($_POST['webhook'] ?? ''));
-    $secret = trim(wp_unslash($_POST['webhook_secret'] ?? ''));
     if ($url === '') {
         return ['webhook' => '', 'webhook_secret' => ''];
     }
@@ -62,13 +60,16 @@ function paymay_admin_page(): void
 
     if ($action) {
         check_admin_referer('paymay_settings', $action === 'webhook' ? '_paymay_webhook_nonce' : '_wpnonce');
+        $webhook_url = isset($_POST['webhook']) && is_string($_POST['webhook']) ? sanitize_text_field(wp_unslash($_POST['webhook'])) : '';
+        $webhook_secret = isset($_POST['webhook_secret']) && is_string($_POST['webhook_secret'])
+            ? sanitize_text_field(wp_unslash($_POST['webhook_secret'])) : '';
         try {
             if ($action === 'general') {
                 $ttl = absint($_POST['ttl'] ?? 0);
                 if ($ttl < 60 || $ttl > 604800) {
                     throw new InvalidArgumentException('Choose an expiry between 60 and 604800 seconds.');
                 }
-                $scale_setting = wp_unslash($_POST['amount_scale'] ?? '');
+                $scale_setting = sanitize_text_field(wp_unslash($_POST['amount_scale'] ?? ''));
                 $scale = paymay_parse_scale($scale_setting);
                 if ($scale_setting !== 'woocommerce' && ($scale === null || $scale > paymay_wc_scale())) {
                     throw new InvalidArgumentException('Choose WooCommerce decimals or a supported number of decimal places.');
@@ -78,7 +79,7 @@ function paymay_admin_page(): void
                 $message = 'General settings saved.';
             } elseif ($action === 'add') {
                 $name = sanitize_text_field(wp_unslash($_POST['client_name'] ?? ''));
-                $origin = paymay_client_origin(wp_unslash($_POST['return_origin'] ?? ''));
+                $origin = paymay_client_origin(esc_url_raw(wp_unslash($_POST['return_origin'] ?? '')));
                 $product_id = absint($_POST['product_id'] ?? 0);
                 $gateway = sanitize_text_field(wp_unslash($_POST['gateway'] ?? ''));
                 $product = wc_get_product($product_id);
@@ -86,7 +87,7 @@ function paymay_admin_page(): void
                     || !$product->is_virtual() || $product->managing_stock() || !isset($gateways[$gateway])) {
                     throw new InvalidArgumentException('Choose a name, HTTPS return origin, eligible product, and active online gateway.');
                 }
-                $webhook = paymay_admin_webhook_settings();
+                $webhook = paymay_admin_webhook_settings($webhook_url, $webhook_secret);
                 $id = bin2hex(random_bytes(6));
                 $new_key = 'pmk_' . $id . '_' . bin2hex(random_bytes(24));
                 $clients[$id] = [
@@ -117,7 +118,7 @@ function paymay_admin_page(): void
                     $clients[$id]['direct_gateway'] = empty($clients[$id]['direct_gateway']);
                     $message = 'Payment flow updated.';
                 } elseif ($action === 'webhook') {
-                    $clients[$id] = array_replace($clients[$id], paymay_admin_webhook_settings($clients[$id]));
+                    $clients[$id] = array_replace($clients[$id], paymay_admin_webhook_settings($webhook_url, $webhook_secret, $clients[$id]));
                     $message = 'Webhook settings saved.';
                 } else {
                     // Keep the registered return origin and webhook for payments already issued.

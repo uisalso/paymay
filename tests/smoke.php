@@ -24,8 +24,8 @@ class WC_Order {
     public function get_total() { return $this->data['total']; }
     public function get_meta($key) { return $this->data[$key] ?? ''; }
 }
-require __DIR__ . '/../paymay/paymay.php';
-require __DIR__ . '/../paymay/orders.php';
+require __DIR__ . '/../paymay-server/paymay-server.php';
+require __DIR__ . '/../paymay-server/orders.php';
 
 function check($condition, string $test) {
     if (!$condition) {

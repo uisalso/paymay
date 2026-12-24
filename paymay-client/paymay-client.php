@@ -2,9 +2,16 @@
 /**
  * Plugin Name: Paymay Client
  * Description: Connect WooCommerce checkout to a Paymay payment center.
- * Version: 0.3.4
+ * Version: 1.0.0
+ * Requires at least: 6.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
+ * Author: Salso Design
+ * Author URI: https://salso.design/
+ * Plugin URI: https://github.com/uisalso/paymay
+ * License: GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+ * Text Domain: paymay-client
  */
 
 defined('ABSPATH') || exit;
@@ -41,7 +48,7 @@ add_action('plugins_loaded', static function () {
         foreach (['paymay/v1', 'paymay-test/v1'] as $namespace) {
             register_rest_route($namespace, '/webhook', [
                 'methods' => 'POST',
-                'permission_callback' => '__return_true',
+                'permission_callback' => 'paymay_client_webhook_permission',
                 'callback' => 'paymay_client_webhook',
             ]);
         }
@@ -60,31 +67,46 @@ add_action('woocommerce_blocks_loaded', static function () {
 
 function paymay_client_migrate_settings(): void
 {
-    if ((int) get_option('paymay_client_settings_version', 0) >= 3) {
+    $version = (int) get_option('paymay_client_settings_version', 0);
+    if ($version >= 4) {
         return;
     }
     $settings = (array) get_option('woocommerce_paymay_settings', []);
-    $legacy = (array) get_option('paymay_test_settings', []);
-    $base = paymay_client_normalize_base((string) ($settings['api_base'] ?? PAYMAY_CLIENT_DEFAULT_BASE));
-    if (empty($settings['api_key']) && !empty($legacy['api_key']) && $base === PAYMAY_CLIENT_DEFAULT_BASE) {
-        $settings['api_key'] = $legacy['api_key'];
+    // The pilot used this implicit URL. Migrate saved keys to their original destination.
+    $pilot_base = 'https://salso.cc/wp-json/paymay/v1';
+    if ($version < 3) {
+        $legacy = (array) get_option('paymay_test_settings', []);
+        if ($settings || $legacy) {
+            $base = paymay_client_normalize_base((string) ($settings['api_base'] ?? $pilot_base));
+            if (empty($settings['api_key']) && !empty($legacy['api_key']) && $base === $pilot_base) {
+                $settings['api_key'] = $legacy['api_key'];
+            }
+            if (empty($settings['webhook_secret']) && !empty($legacy['webhook_secret'])) {
+                $settings['webhook_secret'] = $legacy['webhook_secret'];
+            }
+            if (($settings['pilot'] ?? 'yes') !== 'no') {
+                $settings['enabled'] = 'no';
+            }
+            $settings['conversion_multiplier'] = $settings['conversion_multiplier'] ?? '1';
+            unset($settings['pilot'], $settings['currency']);
+        }
     }
-    if (empty($settings['webhook_secret']) && !empty($legacy['webhook_secret'])) {
-        $settings['webhook_secret'] = $legacy['webhook_secret'];
+    if (!isset($settings['api_base']) && !empty($settings['api_key'])) {
+        $settings['api_base'] = $pilot_base;
     }
-    if (($settings['pilot'] ?? 'yes') !== 'no') {
-        $settings['enabled'] = 'no';
+    if ($settings && get_option('woocommerce_paymay_settings', []) !== $settings) {
+        update_option('woocommerce_paymay_settings', $settings, false);
+        if (get_option('woocommerce_paymay_settings', []) !== $settings) {
+            return;
+        }
     }
-    $settings['conversion_multiplier'] = $settings['conversion_multiplier'] ?? '1';
-    unset($settings['pilot'], $settings['currency']);
-    update_option('woocommerce_paymay_settings', $settings, false);
-    if (get_option('woocommerce_paymay_settings', []) === $settings) {
+    if ($version < 3) {
         delete_option('paymay_test_settings');
-        update_option('paymay_client_settings_version', 3, false);
     }
+    update_option('paymay_client_settings_version', 4, false);
 }
 
-function paymay_client_webhook(WP_REST_Request $request): WP_REST_Response
+function paymay_client_webhook_permission(WP_REST_Request $request)
 {
     $settings = (array) get_option('woocommerce_paymay_settings', []);
     $secret = $settings['webhook_secret'] ?? '';
@@ -94,8 +116,13 @@ function paymay_client_webhook(WP_REST_Request $request): WP_REST_Response
     if ($secret === '' || strlen($body) > 16000 || !preg_match('/^[0-9]{10}$/D', $timestamp)
         || abs(time() - (int) $timestamp) > 300
         || !hash_equals('v1=' . hash_hmac('sha256', $timestamp . '.' . $body, $secret), $signature)) {
-        return new WP_REST_Response(['accepted' => false], 401);
+        return new WP_Error('paymay_invalid_signature', __('Invalid Paymay webhook signature.', 'paymay-client'), ['status' => 401]);
     }
+    return true;
+}
+
+function paymay_client_webhook(WP_REST_Request $request): WP_REST_Response
+{
     $event = $request->get_json_params();
     if (!is_array($event) || ($event['type'] ?? '') !== 'payment.paid'
         || !is_array($event['payment'] ?? null) || ($event['payment']['status'] ?? '') !== 'paid') {

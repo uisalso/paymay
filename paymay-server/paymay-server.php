@@ -1,10 +1,17 @@
 <?php
 /**
- * Plugin Name: Paymay
+ * Plugin Name: Paymay Server
  * Description: Receives external payment orders and uses the store's configured WooCommerce gateway.
- * Version: 0.1.5
+ * Version: 1.0.0
+ * Requires at least: 6.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
+ * Author: Salso Design
+ * Author URI: https://salso.design/
+ * Plugin URI: https://github.com/uisalso/paymay
+ * License: GPL-2.0-or-later
+ * License URI: https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+ * Text Domain: paymay-server
  */
 
 defined('ABSPATH') || exit;
@@ -223,10 +230,12 @@ function paymay_read_payment(WP_REST_Request $request)
 
 function paymay_checkout_route(): void
 {
+    // Signed public links and WooCommerce order keys authorize these GET requests without a browser session.
+    // phpcs:disable WordPress.Security.NonceVerification.Recommended
     if (isset($_GET['paymay_checkout'], $_GET['proof']) && is_string($_GET['paymay_checkout']) && is_string($_GET['proof'])) {
         $id = sanitize_text_field(wp_unslash($_GET['paymay_checkout']));
         $order = paymay_lookup_order($id);
-        $proof = wp_unslash($_GET['proof']);
+        $proof = sanitize_text_field(wp_unslash($_GET['proof']));
         if (!$order || !hash_equals(hash_hmac('sha256', 'paymay-checkout:' . $id, $order->get_order_key()), $proof)) {
             wp_die('Payment link is unavailable.', 'Paymay', ['response' => 404]);
         }
@@ -249,11 +258,12 @@ function paymay_checkout_route(): void
 
     if (is_order_received_page()) {
         $order = wc_get_order(absint(get_query_var('order-received')));
-        $key = isset($_GET['key']) && is_string($_GET['key']) ? wp_unslash($_GET['key']) : '';
+        $key = isset($_GET['key']) && is_string($_GET['key']) ? sanitize_text_field(wp_unslash($_GET['key'])) : '';
         if ($order instanceof WC_Order && $order->get_meta('_paymay_id') && hash_equals($order->get_order_key(), $key)) {
             paymay_redirect_back($order, paymay_is_paid($order) ? 'paid' : ($order->has_status('failed') ? 'failed' : 'pending'));
         }
     }
+    // phpcs:enable WordPress.Security.NonceVerification.Recommended
 }
 
 function paymay_return_url(WC_Order $order, string $outcome): string
@@ -276,8 +286,30 @@ function paymay_redirect_back(WC_Order $order, string $outcome): void
         return;
     }
     nocache_headers();
-    wp_redirect($url, 303, 'Paymay');
-    exit;
+    if (paymay_redirect_to_validated_url($url)) {
+        exit;
+    }
+}
+
+/**
+ * Allow only the host of a return URL or gateway URL already validated by its caller.
+ */
+function paymay_redirect_to_validated_url(string $url): bool
+{
+    $host = wp_parse_url($url, PHP_URL_HOST);
+    if (!is_string($host) || $host === '') {
+        return false;
+    }
+    $allow_host = static function (array $hosts) use ($host): array {
+        $hosts[] = $host;
+        return $hosts;
+    };
+    add_filter('allowed_redirect_hosts', $allow_host);
+    try {
+        return wp_safe_redirect($url, 303, 'Paymay');
+    } finally {
+        remove_filter('allowed_redirect_hosts', $allow_host);
+    }
 }
 
 function paymay_order_payable(WC_Order $order): bool
@@ -307,8 +339,11 @@ function paymay_validate_checkout(WC_Order $order): void
     if (!$order->get_meta('_paymay_id')) {
         return;
     }
+    // WooCommerce verifies the pay form nonce before invoking woocommerce_before_pay_action.
+    // phpcs:disable WordPress.Security.NonceVerification.Missing
     $method = isset($_POST['payment_method']) && is_string($_POST['payment_method'])
-        ? wc_clean(wp_unslash($_POST['payment_method'])) : '';
+        ? sanitize_text_field(wp_unslash($_POST['payment_method'])) : '';
+    // phpcs:enable WordPress.Security.NonceVerification.Missing
     if ($method !== $order->get_meta('_paymay_gateway') || !paymay_order_payable($order)
         || $order->get_currency() !== $order->get_meta('_paymay_currency')
         || !paymay_total_matches($order)) {
@@ -332,7 +367,7 @@ function paymay_render_summary(): void
         $line_amount = isset($item['line_total'])
             ? ' · ' . paymay_price($item['line_total'] + ($item['line_tax'] ?? 0), $scale) . ' ' . $order->get_currency()
             : '';
-        printf('<li>%s × %d%s</li>', esc_html($item['name']), $item['quantity'], esc_html($line_amount));
+        printf('<li>%s × %s%s</li>', esc_html($item['name']), esc_html((string) $item['quantity']), esc_html($line_amount));
     }
     echo '</ul></div>';
 }

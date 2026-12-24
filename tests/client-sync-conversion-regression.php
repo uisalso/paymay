@@ -4,6 +4,7 @@ function untrailingslashit($x) { return rtrim($x, '/'); }
 function wp_parse_url($x) { return parse_url($x); }
 function get_option($name, $default) {
     return $name === 'woocommerce_paymay_settings' ? [
+        'api_base' => 'https://pay.example.com/wp-json/paymay/v1',
         'api_key' => 'pmk_' . str_repeat('a',12) . '_' . str_repeat('a',48),
     ] : $default;
 }
@@ -37,13 +38,13 @@ class WC_Order {
     function update_meta_data($key, $value) { $GLOBALS['meta'][$key] = $value; }
     function save_meta_data() {}
 }
-require __DIR__ . '/../paymay-test/checkout.php';
+require __DIR__ . '/../paymay-client/checkout.php';
 function check($ok, $label) {
     if (!$ok) throw new RuntimeException($label);
     echo "PASS: $label\n";
 }
-$meta = ['_paymay_client_payment' => ['id' => 'pym_14290_ad3800725059cf8ff68d0af5',
-    'api_base' => PAYMAY_CLIENT_DEFAULT_BASE, 'external_id' => 'wc-pilot-81', 'amount' => 1100, 'currency' => 'IRT', 'source_currency' => 'EUR', 'source_total' => '11']];
+$meta = ['_paymay_client_payment' => ['id' => 'pym_42_111111111111111111111111',
+    'api_base' => 'https://pay.example.com/wp-json/paymay/v1', 'external_id' => 'wc-pilot-81', 'amount' => 1100, 'currency' => 'IRT', 'source_currency' => 'EUR', 'source_total' => '11']];
 $remote = $meta['_paymay_client_payment'] + ['status' => 'pending'];
 $state = 'pending';
 $completions = 0;

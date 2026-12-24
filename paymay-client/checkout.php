@@ -2,8 +2,6 @@
 
 defined('ABSPATH') || exit;
 
-const PAYMAY_CLIENT_DEFAULT_BASE = 'https://salso.cc/wp-json/paymay/v1';
-
 function paymay_client_normalize_base(string $url): string
 {
     $url = untrailingslashit(trim($url));
@@ -23,7 +21,7 @@ function paymay_client_normalize_base(string $url): string
 function paymay_client_settings(): array
 {
     $raw = (array) get_option('woocommerce_paymay_settings', []);
-    $base = paymay_client_normalize_base($raw['api_base'] ?? PAYMAY_CLIENT_DEFAULT_BASE);
+    $base = isset($raw['api_base']) && is_string($raw['api_base']) ? paymay_client_normalize_base($raw['api_base']) : '';
     $key = $raw['api_key'] ?? '';
     $multiplier = paymay_client_multiplier((string) ($raw['conversion_multiplier'] ?? '1'));
     if ($base === '' || !is_string($key) || !preg_match('/^pmk_[a-f0-9]{12}_[a-f0-9]{48}$/D', $key)
@@ -222,6 +220,7 @@ function paymay_client_start(int $order_id): string
 {
     global $wpdb;
     $lock = 'paymay_start_' . substr(hash('sha256', $wpdb->prefix . ':' . $order_id), 0, 48);
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory locks must be executed on this connection.
     if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 5)', $lock)) !== '1') {
         throw new RuntimeException('Another Paymay request is in progress.');
     }
@@ -283,6 +282,7 @@ function paymay_client_start(int $order_id): string
         paymay_client_schedule($order_id, 0);
         return $result['payment_url'];
     } finally {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the connection's advisory lock.
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
 }
@@ -346,6 +346,7 @@ function paymay_client_sync(int $order_id): bool
 {
     global $wpdb;
     $lock = 'paymay_sync_' . substr(hash('sha256', $wpdb->prefix . ':' . $order_id), 0, 48);
+    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Advisory locks must be executed on this connection.
     if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 2)', $lock)) !== '1') {
         return false;
     }
@@ -382,6 +383,7 @@ function paymay_client_sync(int $order_id): bool
     } catch (Throwable $exception) {
         return false;
     } finally {
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Release the connection's advisory lock.
         $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
     }
 }
@@ -398,6 +400,8 @@ function paymay_client_reconcile_event(array $payment): void
     }
 }
 
+// The provider return and WooCommerce payment links use per-order credentials issued before leaving the shop.
+// phpcs:disable WordPress.Security.NonceVerification.Recommended
 function paymay_client_return(): void
 {
     if (!isset($_GET['paymay_source_order'], $_GET['return_proof'])
@@ -407,7 +411,7 @@ function paymay_client_return(): void
     $id = absint($_GET['paymay_source_order']);
     $order = wc_get_order($id);
     if (!$order instanceof WC_Order || $order->get_payment_method() !== 'paymay'
-        || !hash_equals(paymay_client_return_proof($order), wp_unslash($_GET['return_proof']))) {
+        || !hash_equals(paymay_client_return_proof($order), sanitize_text_field(wp_unslash($_GET['return_proof'])))) {
         nocache_headers();
         wp_die('Payment return link unavailable.', 'Paymay', ['response' => 404]);
     }
@@ -431,9 +435,9 @@ function paymay_client_return_destination(WC_Order $order): string
     }
 
     $payment = $order->get_meta('_paymay_client_payment');
-    $returned_id = isset($_GET['paymay_id']) && is_string($_GET['paymay_id']) ? wp_unslash($_GET['paymay_id']) : '';
+    $returned_id = isset($_GET['paymay_id']) && is_string($_GET['paymay_id']) ? sanitize_text_field(wp_unslash($_GET['paymay_id'])) : '';
     $outcome = $returned_id !== '' && $returned_id === ($payment['id'] ?? '')
-        && isset($_GET['paymay_return']) && is_string($_GET['paymay_return']) ? wp_unslash($_GET['paymay_return']) : '';
+        && isset($_GET['paymay_return']) && is_string($_GET['paymay_return']) ? sanitize_key(wp_unslash($_GET['paymay_return'])) : '';
     if ($outcome === 'failed') {
         paymay_client_clear_payment_notices();
         wc_add_notice(__('Payment was unsuccessful. Please try again below.', 'paymay-client'), 'error', ['paymay_payment' => true]);
@@ -444,10 +448,11 @@ function paymay_client_return_destination(WC_Order $order): string
 
 function paymay_client_redirect_paid_order(): void
 {
-    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !is_wc_endpoint_url('order-pay')) {
+    $method = isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : '';
+    if ($method !== 'GET' || !is_wc_endpoint_url('order-pay')) {
         return;
     }
-    $key = isset($_GET['key']) && is_string($_GET['key']) ? wp_unslash($_GET['key']) : '';
+    $key = isset($_GET['key']) && is_string($_GET['key']) ? sanitize_text_field(wp_unslash($_GET['key'])) : '';
     $order = wc_get_order(absint(get_query_var('order-pay')));
     if ($order instanceof WC_Order && $order->get_payment_method() === 'paymay'
         && paymay_client_paid_retry_destination($order, $key) !== '') {
@@ -457,6 +462,7 @@ function paymay_client_redirect_paid_order(): void
         exit;
     }
 }
+// phpcs:enable WordPress.Security.NonceVerification.Recommended
 
 function paymay_client_paid_retry_destination(WC_Order $order, string $key): string
 {
@@ -482,6 +488,7 @@ function paymay_client_clear_payment_notices(): void
 
 function paymay_client_render_pending(WC_Order $order): void
 {
+    // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- This counter only controls polling after the signed return has been checked.
     $check = isset($_GET['paymay_check']) && is_string($_GET['paymay_check']) ? min(5, absint($_GET['paymay_check'])) : 0;
     $url = paymay_client_return_url($order);
     $next = add_query_arg('paymay_check', $check + 1, $url);

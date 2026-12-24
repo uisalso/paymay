@@ -33,12 +33,12 @@ class WC_Order {
         }];
     }
 }
-require __DIR__ . '/../paymay-test/checkout.php';
+require __DIR__ . '/../paymay-client/checkout.php';
 function check($ok, $label) {
     if (!$ok) throw new RuntimeException($label);
     echo "PASS: $label\n";
 }
-check(paymay_client_normalize_base(PAYMAY_CLIENT_DEFAULT_BASE) === PAYMAY_CLIENT_DEFAULT_BASE, 'Accept configured Paymay REST base');
+check(paymay_client_normalize_base('https://pay.example.com/wp-json/paymay/v1') === 'https://pay.example.com/wp-json/paymay/v1', 'Accept configured Paymay REST base');
 check(paymay_client_normalize_base('http://salso.cc/wp-json/paymay/v1') === '', 'Reject non-HTTPS centers');
 check(paymay_client_multiplier('0') === '' && paymay_client_multiplier('-1') === '', 'Reject non-positive conversion rates');
 check(paymay_client_convert('12.50', '100000', 0) === 1250000, 'Multiply the major-unit WooCommerce total directly');
@@ -46,7 +46,10 @@ check(paymay_client_convert('0.005', '1', 2) === 1, 'Round half-up in destinatio
 check(paymay_client_convert('12.50', '2300.5', 0) === 28756, 'Fractional rate with whole-toman settlement');
 check(paymay_client_convert('1100.00', '1', 0) === 1100, 'Default one retains the same major amount');
 check(paymay_client_convert('0.001', '0.01', 0) === 0, 'Small converted values safely normalize to zero');
-$settings = ['woocommerce_paymay_settings' => ['api_key' => 'pmk_' . str_repeat('a',12) . '_' . str_repeat('a',48)]];
+$settings = ['woocommerce_paymay_settings' => [
+    'api_base' => 'https://pay.example.com/wp-json/paymay/v1',
+    'api_key' => 'pmk_' . str_repeat('a',12) . '_' . str_repeat('a',48),
+]];
 check(paymay_client_settings()['multiplier'] === '1', 'Default multiplier is one');
 $order = new WC_Order();
 $payment = paymay_client_payload($order, ['currency' => 'IRT', 'scale' => 0, 'multiplier' => '100000']);

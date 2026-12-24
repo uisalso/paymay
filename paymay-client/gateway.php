@@ -26,7 +26,7 @@ final class Paymay_Client_Gateway extends WC_Payment_Gateway
             'title' => ['title' => 'Checkout title', 'type' => 'text', 'default' => 'Paymay'],
             'description' => ['title' => 'Checkout description', 'type' => 'textarea',
                 'default' => 'Continue to the payment center to pay for your order.'],
-            'api_base' => ['title' => 'Payment center API URL', 'type' => 'url', 'default' => PAYMAY_CLIENT_DEFAULT_BASE,
+            'api_base' => ['title' => 'Payment center API URL', 'type' => 'url', 'default' => '',
                 'description' => 'Copy the base URL shown in the payment center’s Paymay settings. Paymay adds the endpoint paths automatically.'],
             'api_key' => ['title' => 'Client key', 'type' => 'password'],
             'conversion_multiplier' => ['title' => 'Currency conversion multiplier', 'type' => 'text', 'default' => '1',
@@ -75,12 +75,17 @@ final class Paymay_Client_Gateway extends WC_Payment_Gateway
     public function validate_api_base_field($key, $value)
     {
         $base = paymay_client_normalize_base(is_string($value) ? wp_unslash($value) : '');
-        if ($base === '') {
+        $previous_base = paymay_client_normalize_base((string) $this->get_option('api_base', ''));
+        if ($base === '' && ($previous_base !== '' || (is_string($value) && trim($value) !== ''))) {
             throw new Exception('Use the HTTPS Paymay API base ending in /wp-json/paymay/v1.');
         }
-        $previous_base = paymay_client_normalize_base((string) $this->get_option('api_base', PAYMAY_CLIENT_DEFAULT_BASE));
-        $posted_key = $_POST[$this->get_field_key('api_key')] ?? '';
-        if ($base !== $previous_base && (!is_string($posted_key) || !preg_match('/^pmk_[a-f0-9]{12}_[a-f0-9]{48}$/D', trim($posted_key)))) {
+        $key_field = $this->get_field_key('api_key');
+        // WooCommerce verifies the settings nonce before calling this field validator.
+        // phpcs:disable WordPress.Security.NonceVerification.Missing
+        $posted_key = isset($_POST[$key_field]) && is_string($_POST[$key_field])
+            ? sanitize_text_field(wp_unslash($_POST[$key_field])) : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Missing
+        if ($base !== $previous_base && !preg_match('/^pmk_[a-f0-9]{12}_[a-f0-9]{48}$/D', $posted_key)) {
             throw new Exception('Enter the new client key when changing payment center.');
         }
         return $base;

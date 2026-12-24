@@ -1,0 +1,728 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Paymay Server REST API",
+    "version": "1.0.0",
+    "description": "Create, inspect and receive verified payment notifications from a self-hosted WooCommerce payment center.",
+    "license": {
+      "name": "GPL-2.0-or-later",
+      "identifier": "GPL-2.0-or-later"
+    }
+  },
+  "servers": [
+    {
+      "url": "https://pay.example.com/wp-json/paymay/v1",
+      "description": "Example payment center. Use the base URL shown in Paymay settings."
+    }
+  ],
+  "security": [
+    {
+      "ClientKey": []
+    }
+  ],
+  "paths": {
+    "/configuration": {
+      "get": {
+        "operationId": "getConfiguration",
+        "summary": "Get the center currency and scale",
+        "responses": {
+          "200": {
+            "description": "Current configuration",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Configuration"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid client key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Client paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Payment settings unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/payments": {
+      "post": {
+        "operationId": "createPayment",
+        "summary": "Create or retrieve an idempotent payment",
+        "description": "Retry with the same external_id and request fields. Changed properties conflict instead of creating another payment.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreatePayment"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Existing payment",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Payment created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request or return origin",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid client key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Client paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicting reference, currency or scale",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Payment unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/payments/{id}": {
+      "get": {
+        "operationId": "getPayment",
+        "summary": "Get a payment owned by this client",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^pym_[1-9][0-9]*_[a-f0-9]{24}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Payment status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Payment"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Invalid client key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Payment not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "webhooks": {
+    "paymentPaid": {
+      "post": {
+        "operationId": "receivePaymentPaid",
+        "summary": "Receive notification of a confirmed payment",
+        "security": [],
+        "parameters": [
+          {
+            "name": "Paymay-Timestamp",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]{10}$"
+            }
+          },
+          {
+            "name": "Paymay-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^v1=[a-f0-9]{64}$"
+            },
+            "description": "Hex HMAC-SHA256 of timestamp, a dot, and the raw body, signed with the configured webhook key."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PaidWebhook"
+              }
+            }
+          }
+        },
+        "responses": {
+          "2XX": {
+            "description": "Durably accepted"
+          },
+          "default": {
+            "description": "Delivery may be retried"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ClientKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Per-client key from Paymay Server settings."
+      }
+    },
+    "schemas": {
+      "Configuration": {
+        "type": "object",
+        "required": [
+          "currency",
+          "scale"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Currency identifier registered in WooCommerce."
+          },
+          "scale": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          }
+        }
+      },
+      "CreatePayment": {
+        "type": "object",
+        "required": [
+          "external_id",
+          "amount",
+          "return_url"
+        ],
+        "properties": {
+          "external_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,120}$"
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Currency identifier registered in WooCommerce."
+          },
+          "scale": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "return_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "HTTPS URL at the registered client origin."
+          },
+          "expires_in": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 604800
+          },
+          "order": {
+            "$ref": "#/components/schemas/OrderDetails"
+          }
+        }
+      },
+      "Address": {
+        "type": "object",
+        "properties": {
+          "first_name": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "last_name": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "company": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "email": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "phone": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "address_1": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "address_2": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "city": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "state": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "postcode": {
+            "type": "string",
+            "maxLength": 400
+          },
+          "country": {
+            "type": "string",
+            "maxLength": 400
+          }
+        }
+      },
+      "Item": {
+        "type": "object",
+        "required": [
+          "name",
+          "quantity"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 999
+          },
+          "sku": {
+            "type": "string",
+            "maxLength": 120
+          },
+          "unit_price": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "line_total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "line_tax": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "source_product_id": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "source_variation_id": {
+            "type": [
+              "string",
+              "integer"
+            ]
+          },
+          "source_line_subtotal": {
+            "type": "string",
+            "pattern": "^[0-9]{1,14}(?:\\.[0-9]{1,12})?$"
+          },
+          "source_line_total": {
+            "type": "string",
+            "pattern": "^[0-9]{1,14}(?:\\.[0-9]{1,12})?$"
+          },
+          "source_line_tax": {
+            "type": "string",
+            "pattern": "^[0-9]{1,14}(?:\\.[0-9]{1,12})?$"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "value"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 250
+                }
+              }
+            },
+            "maxItems": 15
+          }
+        }
+      },
+      "Totals": {
+        "type": "object",
+        "required": [
+          "subtotal",
+          "discount",
+          "shipping",
+          "fees",
+          "tax"
+        ],
+        "properties": {
+          "subtotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "discount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "shipping": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "fees": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "tax": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          }
+        }
+      },
+      "OrderDetails": {
+        "type": "object",
+        "properties": {
+          "billing": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "shipping": {
+            "$ref": "#/components/schemas/Address"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Item"
+            },
+            "maxItems": 40
+          },
+          "coupons": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "maxItems": 20
+          },
+          "totals": {
+            "$ref": "#/components/schemas/Totals"
+          },
+          "metadata": {
+            "type": "object",
+            "maxProperties": 20,
+            "propertyNames": {
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,59}$"
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 3000
+          },
+          "customer_note": {
+            "type": "string",
+            "maxLength": 3000
+          },
+          "shipping_method": {
+            "type": "string",
+            "maxLength": 500
+          }
+        }
+      },
+      "Payment": {
+        "type": "object",
+        "required": [
+          "id",
+          "external_id",
+          "woo_order_number",
+          "status",
+          "amount",
+          "currency",
+          "scale",
+          "paid_at",
+          "payment_url",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^pym_[1-9][0-9]*_[a-f0-9]{24}$"
+          },
+          "external_id": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_.-]{1,120}$"
+          },
+          "woo_order_number": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "paid",
+              "canceled",
+              "expired"
+            ]
+          },
+          "amount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+          },
+          "currency": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Currency identifier registered in WooCommerce."
+          },
+          "scale": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 8
+          },
+          "paid_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "payment_url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "PaidWebhook": {
+        "type": "object",
+        "required": [
+          "event_id",
+          "type",
+          "created_at",
+          "payment"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string"
+          },
+          "type": {
+            "const": "payment.paid"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "payment": {
+            "type": "object",
+            "required": [
+              "id",
+              "external_id",
+              "woo_order_number",
+              "status",
+              "amount",
+              "currency",
+              "scale",
+              "paid_at"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^pym_[1-9][0-9]*_[a-f0-9]{24}$"
+              },
+              "external_id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_.-]{1,120}$"
+              },
+              "woo_order_number": {
+                "type": "string"
+              },
+              "status": {
+                "const": "paid"
+              },
+              "amount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Integer amount at the payment scale. The gateway may impose a lower limit."
+              },
+              "currency": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Currency identifier registered in WooCommerce."
+              },
+              "scale": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8
+              },
+              "paid_at": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "required": [
+          "code",
+          "message",
+          "data"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

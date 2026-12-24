@@ -5,6 +5,8 @@ define('ABSPATH', __DIR__);
 function add_action(...$ignored) {}
 function wp_parse_url($url) { return parse_url($url); }
 function wp_unslash($value) { return $value; }
+function sanitize_text_field($value) { return trim(strip_tags($value)); }
+function sanitize_key($value) { return preg_replace('/[^a-z0-9_\-]/', '', strtolower($value)); }
 function get_option($key, $default) { return $GLOBALS['options'][$key] ?? $default; }
 function wc_get_order($id) { return $GLOBALS['orders'][$id] ?? false; }
 function wc_get_checkout_url() { return 'https://center.example/checkout/'; }
@@ -47,10 +49,10 @@ class WC_Payment_Gateway
     }
 }
 
-require __DIR__ . '/../paymay/paymay.php';
-require __DIR__ . '/../paymay/direct.php';
-require __DIR__ . '/../paymay/zibal.php';
-require __DIR__ . '/../paymay-test/checkout.php';
+require __DIR__ . '/../paymay-server/paymay-server.php';
+require __DIR__ . '/../paymay-server/direct.php';
+require __DIR__ . '/../paymay-server/zibal.php';
+require __DIR__ . '/../paymay-client/checkout.php';
 
 function check($condition, string $test): void
 {
