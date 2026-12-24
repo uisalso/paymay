@@ -78,6 +78,7 @@ function paymay_admin_page(): void
                     'origin' => $origin,
                     'product_id' => $product_id,
                     'gateway' => $gateway,
+                    'direct_gateway' => paymay_zibal_supports_direct($gateway) && isset($_POST['direct_gateway']),
                     'key_digest' => hash('sha256', $new_key),
                     'enabled' => true,
                     'webhook' => $webhook,
@@ -85,18 +86,30 @@ function paymay_admin_page(): void
                 ];
                 update_option('paymay_clients', $clients, false);
                 $message = 'Client added. Copy its key now.';
-            } elseif (in_array($action, ['toggle', 'rotate'], true)) {
+            } elseif (in_array($action, ['toggle', 'rotate', 'delivery', 'delete'], true)) {
                 $id = sanitize_key(wp_unslash($_POST['client_id'] ?? ''));
-                if (!isset($clients[$id])) {
+                if (!isset($clients[$id]) || !empty($clients[$id]['deleted_at'])) {
                     throw new InvalidArgumentException('Client not found.');
                 }
                 if ($action === 'toggle') {
                     $clients[$id]['enabled'] = !$clients[$id]['enabled'];
                     $message = $clients[$id]['enabled'] ? 'Client enabled.' : 'Client paused.';
-                } else {
+                } elseif ($action === 'rotate') {
                     $new_key = 'pmk_' . $id . '_' . bin2hex(random_bytes(24));
                     $clients[$id]['key_digest'] = hash('sha256', $new_key);
                     $message = 'Key rotated. Copy the replacement key now.';
+                } elseif ($action === 'delivery') {
+                    if (!paymay_zibal_supports_direct($clients[$id]['gateway'])) {
+                        throw new InvalidArgumentException('Direct payment is available for Zibal.');
+                    }
+                    $clients[$id]['direct_gateway'] = empty($clients[$id]['direct_gateway']);
+                    $message = 'Payment flow updated.';
+                } else {
+                    // Keep the registered return origin and webhook for payments already issued.
+                    $clients[$id]['enabled'] = false;
+                    $clients[$id]['key_digest'] = '';
+                    $clients[$id]['deleted_at'] = time();
+                    $message = 'Client removed and its connection key revoked.';
                 }
                 update_option('paymay_clients', $clients, false);
             }
@@ -106,11 +119,16 @@ function paymay_admin_page(): void
         }
     }
 
+    $visible_clients = array_filter($clients, static function (array $client): bool {
+        return empty($client['deleted_at']);
+    });
     ?>
     <div class="wrap">
         <h1>Paymay</h1>
+        <p>REST API base URL <code><?php echo esc_html(untrailingslashit(rest_url('paymay/v1'))); ?></code></p>
+        <p class="description">Copy the base URL and the client key into WooCommerce → Settings → Payments → Paymay on the client site. Copy the key when it appears after adding or rotating a client.</p>
         <p>Payment API <code><?php echo esc_html(rest_url('paymay/v1/payments')); ?></code></p>
-        <p>Store currency <strong><?php echo esc_html(get_woocommerce_currency()); ?></strong></p>
+        <p>Store currency <strong><?php echo esc_html(get_woocommerce_currency()); ?></strong>. The payment amount must use this currency. If the client store uses a different currency, set its conversion multiplier.</p>
         <?php if ($message !== '') : ?>
             <div class="notice <?php echo $failed ? 'notice-error' : 'notice-success'; ?>">
                 <p><?php echo esc_html($message); ?></p>
@@ -118,15 +136,17 @@ function paymay_admin_page(): void
             </div>
         <?php endif; ?>
         <h2>Payment clients</h2>
+        <p class="description">Pause blocks new payments. Delete revokes the connection key and removes the client from this list. Existing WooCommerce orders are retained.</p>
         <table class="widefat striped">
-            <thead><tr><th>Name</th><th>Return origin</th><th>Gateway</th><th>Product ID</th><th>Status</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Name</th><th>Return origin</th><th>Gateway</th><th>Product ID</th><th>Payment flow</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
-            <?php foreach ($clients as $client) : ?>
+            <?php foreach ($visible_clients as $client) : ?>
                 <tr>
                     <td><?php echo esc_html($client['name']); ?></td>
                     <td><?php echo esc_html($client['origin']); ?></td>
                     <td><?php echo esc_html($client['gateway']); ?></td>
                     <td><?php echo (int) $client['product_id']; ?></td>
+                    <td><?php echo !empty($client['direct_gateway']) ? 'Direct to gateway' : 'WooCommerce payment page'; ?></td>
                     <td><?php echo $client['enabled'] ? 'Enabled' : 'Paused'; ?></td>
                     <td>
                         <form method="post">
@@ -134,28 +154,33 @@ function paymay_admin_page(): void
                             <input type="hidden" name="client_id" value="<?php echo esc_attr($client['id']); ?>">
                             <button class="button" name="paymay_action" value="toggle"><?php echo $client['enabled'] ? 'Pause' : 'Enable'; ?></button>
                             <button class="button" name="paymay_action" value="rotate">Rotate key</button>
+                            <?php if (paymay_zibal_supports_direct($client['gateway'])) : ?>
+                                <button class="button" name="paymay_action" value="delivery"><?php echo empty($client['direct_gateway']) ? 'Enable direct payment' : 'Use payment page'; ?></button>
+                            <?php endif; ?>
+                            <button class="button button-link-delete" name="paymay_action" value="delete" onclick="return confirm('Remove this client and revoke its connection key? Existing orders will be kept.');">Delete</button>
                         </form>
                     </td>
                 </tr>
             <?php endforeach; ?>
-            <?php if (!$clients) : ?><tr><td colspan="6">No payment clients yet.</td></tr><?php endif; ?>
+            <?php if (!$visible_clients) : ?><tr><td colspan="7">No payment clients yet.</td></tr><?php endif; ?>
             </tbody>
         </table>
         <h2>Add payment client</h2>
         <form method="post">
             <?php wp_nonce_field('paymay_settings'); ?>
             <table class="form-table">
-                <tr><th><label for="pm-name">Name</label></th><td><input id="pm-name" name="client_name" class="regular-text" required maxlength="160"></td></tr>
-                <tr><th><label for="pm-origin">Allowed return origin</label></th><td><input id="pm-origin" name="return_origin" type="url" class="regular-text" placeholder="https://salso.design" required></td></tr>
-                <tr><th><label for="pm-product">Virtual product ID</label></th><td><input id="pm-product" name="product_id" type="number" min="1" required></td></tr>
+                <tr><th><label for="pm-name">Name</label></th><td><input id="pm-name" name="client_name" class="regular-text" required maxlength="160"><p class="description">Use a name that identifies the connected shop, app, or kiosk.</p></td></tr>
+                <tr><th><label for="pm-origin">Allowed return origin</label></th><td><input id="pm-origin" name="return_origin" type="url" class="regular-text" placeholder="https://shop.example.com" required><p class="description">Enter the client site's HTTPS origin. The hostname and port must match the client's return URL.</p></td></tr>
+                <tr><th><label for="pm-product">Virtual product ID</label></th><td><input id="pm-product" name="product_id" type="number" min="1" required><p class="description">Use a simple, virtual product on this store with stock tracking turned off. The order uses the amount sent by the client.</p></td></tr>
                 <tr><th><label for="pm-gateway">Online gateway</label></th><td><select id="pm-gateway" name="gateway" required>
                     <option value="">Select a gateway</option>
                     <?php foreach ($gateways as $gateway) : ?>
                         <option value="<?php echo esc_attr($gateway->id); ?>"><?php echo esc_html($gateway->get_title()); ?></option>
                     <?php endforeach; ?>
-                </select></td></tr>
-                <tr><th><label for="pm-hook">Webhook URL</label></th><td><input id="pm-hook" name="webhook" type="url" class="regular-text"></td></tr>
-                <tr><th><label for="pm-secret">Webhook signing key</label></th><td><input id="pm-secret" name="webhook_secret" type="password" class="regular-text" autocomplete="new-password" maxlength="64"></td></tr>
+                </select><p class="description">Choose the active online payment gateway that this client will use.</p></td></tr>
+                <tr><th>Payment flow</th><td><label><input name="direct_gateway" type="checkbox" value="1"> Send the customer directly to Zibal</label><p class="description">Applies when Zibal is selected. The shopper's browser opens Zibal without showing this store's WooCommerce payment page.</p></td></tr>
+                <tr><th><label for="pm-hook">Webhook URL</label></th><td><input id="pm-hook" name="webhook" type="url" class="regular-text"><p class="description">Optional HTTPS endpoint for confirmed payments. For Paymay Client, copy its Webhook URL from the client's payment settings.</p></td></tr>
+                <tr><th><label for="pm-secret">Webhook signing key</label></th><td><input id="pm-secret" name="webhook_secret" type="password" class="regular-text" autocomplete="new-password" maxlength="64"><p class="description">Enter the same 64-character hexadecimal signing key on both sites if you use a webhook.</p></td></tr>
             </table>
             <button class="button button-primary" name="paymay_action" value="add">Add client</button>
         </form>
@@ -165,6 +190,7 @@ function paymay_admin_page(): void
             <p><label for="pm-ttl">Default link expiry in seconds</label>
                 <input id="pm-ttl" name="ttl" type="number" min="60" max="604800" value="<?php echo (int) get_option('paymay_default_ttl', 900); ?>">
             </p>
+            <p class="description">How long a new payment link can start a payment when the client supplies no expiry. Default: 900 seconds (15 minutes).</p>
             <button class="button" name="paymay_action" value="general">Save general settings</button>
         </form>
     </div>

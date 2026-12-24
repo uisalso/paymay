@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paymay Client
  * Description: Connect WooCommerce checkout to a Paymay payment center.
- * Version: 0.3.1
+ * Version: 0.3.2
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  */

@@ -398,8 +398,27 @@ function paymay_client_return(): void
         nocache_headers();
         wp_die('Payment return link unavailable.', 'Paymay', ['response' => 404]);
     }
-    paymay_client_sync($id);
     nocache_headers();
-    wp_safe_redirect($order->get_checkout_order_received_url(), 303);
+    paymay_client_sync($id);
+    $order = new WC_Order($id);
+    wp_safe_redirect(paymay_client_return_destination($order), 303);
     exit;
+}
+
+function paymay_client_return_destination(WC_Order $order): string
+{
+    if (!$order->needs_payment()) {
+        return $order->get_checkout_order_received_url();
+    }
+
+    $payment = $order->get_meta('_paymay_client_payment');
+    $returned_id = isset($_GET['paymay_id']) && is_string($_GET['paymay_id']) ? wp_unslash($_GET['paymay_id']) : '';
+    $outcome = $returned_id !== '' && $returned_id === ($payment['id'] ?? '')
+        && isset($_GET['paymay_return']) && is_string($_GET['paymay_return']) ? wp_unslash($_GET['paymay_return']) : '';
+    if ($outcome === 'failed') {
+        wc_add_notice(__('Payment was unsuccessful. Please try again below.', 'paymay-client'), 'error');
+    } else {
+        wc_add_notice(__('Payment has not been confirmed yet. If you already paid, wait for confirmation before trying again.', 'paymay-client'), 'notice');
+    }
+    return $order->get_checkout_payment_url();
 }

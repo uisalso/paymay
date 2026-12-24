@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paymay
  * Description: Receives external payment orders and uses the store's configured WooCommerce gateway.
- * Version: 0.1.2
+ * Version: 0.1.3
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  */
@@ -21,11 +21,15 @@ add_action('plugins_loaded', static function () {
     }
     require_once __DIR__ . '/orders.php';
     require_once __DIR__ . '/settings.php';
+    require_once __DIR__ . '/zibal.php';
     add_action('rest_api_init', 'paymay_register_routes');
     add_action('template_redirect', 'paymay_checkout_route', 1);
     add_filter('woocommerce_available_payment_gateways', 'paymay_limit_gateway');
     add_action('woocommerce_before_pay_action', 'paymay_validate_checkout');
     add_action('woocommerce_pay_order_before_submit', 'paymay_render_summary');
+    add_action('woocommerce_receipt_WC_Gateway_Zibal', 'paymay_zibal_receipt_tls', 1);
+    add_action('woocommerce_api_wc_gateway_zibal', 'paymay_zibal_callback_tls', 1);
+    add_action('WC_Gateway_Zibal_Return_from_Gateway_Failed', 'paymay_zibal_failed_return', 10, 3);
     add_action('woocommerce_payment_complete', 'paymay_queue_webhook');
     add_action('woocommerce_order_payment_status_changed', 'paymay_queue_webhook');
     add_action('paymay_deliver_webhook', 'paymay_deliver_webhook', 10, 2);
@@ -83,7 +87,7 @@ function paymay_api_client(WP_REST_Request $request): ?array
         return null;
     }
     $client = paymay_clients()[$matches[2]] ?? null;
-    if (!$client || !hash_equals($client['key_digest'], hash('sha256', $matches[1]))) {
+    if (!$client || !empty($client['deleted_at']) || !hash_equals($client['key_digest'], hash('sha256', $matches[1]))) {
         return null;
     }
     return $client;
@@ -185,11 +189,16 @@ function paymay_checkout_route(): void
         }
         nocache_headers();
         if (paymay_is_paid($order)) {
-            paymay_redirect_back($order);
+            paymay_redirect_back($order, 'paid');
             wp_die('This payment has already been confirmed.', 'Paymay', ['response' => 200]);
         }
         if (!paymay_order_payable($order)) {
+            paymay_redirect_back($order, 'pending');
             wp_die('This payment link is no longer available.', 'Paymay', ['response' => 410]);
+        }
+        $client = paymay_clients()[$order->get_meta('_paymay_client')];
+        if (!empty($client['direct_gateway']) && paymay_zibal_supports_direct((string) $order->get_meta('_paymay_gateway'))) {
+            paymay_zibal_checkout($order);
         }
         wp_safe_redirect($order->get_checkout_payment_url());
         exit;
@@ -199,20 +208,32 @@ function paymay_checkout_route(): void
         $order = wc_get_order(absint(get_query_var('order-received')));
         $key = isset($_GET['key']) && is_string($_GET['key']) ? wp_unslash($_GET['key']) : '';
         if ($order instanceof WC_Order && $order->get_meta('_paymay_id') && hash_equals($order->get_order_key(), $key)) {
-            paymay_redirect_back($order);
+            paymay_redirect_back($order, paymay_is_paid($order) ? 'paid' : ($order->has_status('failed') ? 'failed' : 'pending'));
         }
     }
 }
 
-function paymay_redirect_back(WC_Order $order): void
+function paymay_return_url(WC_Order $order, string $outcome): string
 {
     $url = (string) $order->get_meta('_paymay_return');
     $client = paymay_clients()[$order->get_meta('_paymay_client')] ?? null;
     if (!$client || paymay_client_origin($url) !== $client['origin']) {
+        return '';
+    }
+    return add_query_arg([
+        'paymay_id' => $order->get_meta('_paymay_id'),
+        'paymay_return' => $outcome,
+    ], $url);
+}
+
+function paymay_redirect_back(WC_Order $order, string $outcome): void
+{
+    $url = paymay_return_url($order, $outcome);
+    if ($url === '') {
         return;
     }
     nocache_headers();
-    wp_redirect(add_query_arg('paymay_id', $order->get_meta('_paymay_id'), $url), 303, 'Paymay');
+    wp_redirect($url, 303, 'Paymay');
     exit;
 }
 
