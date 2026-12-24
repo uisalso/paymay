@@ -209,10 +209,7 @@ function paymay_client_payload(WC_Order $order, array $quote): array
         'external_id' => paymay_client_reference($order->get_id()),
         'amount' => $amount,
         'currency' => $currency,
-        'return_url' => add_query_arg([
-            'paymay_source_order' => $order->get_id(),
-            'return_proof' => paymay_client_return_proof($order),
-        ], home_url('/')),
+        'return_url' => paymay_client_return_url($order),
         'order' => $details,
     ];
 }
@@ -308,6 +305,14 @@ function paymay_client_return_proof(WC_Order $order): string
     return hash_hmac('sha256', 'paymay-client-return:' . $order->get_id() . ':' . $order->get_order_key(), wp_salt('auth'));
 }
 
+function paymay_client_return_url(WC_Order $order): string
+{
+    return add_query_arg([
+        'paymay_source_order' => $order->get_id(),
+        'return_proof' => paymay_client_return_proof($order),
+    ], home_url('/'));
+}
+
 function paymay_client_schedule(int $order_id, int $attempt): void
 {
     $delays = [60, 120, 300, 900, 1800, 3600, 7200, 14400, 28800, 43200];
@@ -388,7 +393,8 @@ function paymay_client_reconcile_event(array $payment): void
 
 function paymay_client_return(): void
 {
-    if (!isset($_GET['paymay_source_order'], $_GET['return_proof']) || !is_string($_GET['return_proof'])) {
+    if (!isset($_GET['paymay_source_order'], $_GET['return_proof'])
+        || !is_string($_GET['paymay_source_order']) || !is_string($_GET['return_proof'])) {
         return;
     }
     $id = absint($_GET['paymay_source_order']);
@@ -401,13 +407,19 @@ function paymay_client_return(): void
     nocache_headers();
     paymay_client_sync($id);
     $order = new WC_Order($id);
-    wp_safe_redirect(paymay_client_return_destination($order), 303);
-    exit;
+    $destination = paymay_client_return_destination($order);
+    if ($destination !== '') {
+        wp_safe_redirect($destination, 303);
+        exit;
+    }
+
+    paymay_client_render_pending($order);
 }
 
 function paymay_client_return_destination(WC_Order $order): string
 {
-    if (!$order->needs_payment()) {
+    if ($order->is_paid() || !$order->needs_payment()) {
+        paymay_client_clear_payment_notices();
         return $order->get_checkout_order_received_url();
     }
 
@@ -416,9 +428,76 @@ function paymay_client_return_destination(WC_Order $order): string
     $outcome = $returned_id !== '' && $returned_id === ($payment['id'] ?? '')
         && isset($_GET['paymay_return']) && is_string($_GET['paymay_return']) ? wp_unslash($_GET['paymay_return']) : '';
     if ($outcome === 'failed') {
-        wc_add_notice(__('Payment was unsuccessful. Please try again below.', 'paymay-client'), 'error');
-    } else {
-        wc_add_notice(__('Payment has not been confirmed yet. If you already paid, wait for confirmation before trying again.', 'paymay-client'), 'notice');
+        paymay_client_clear_payment_notices();
+        wc_add_notice(__('Payment was unsuccessful. Please try again below.', 'paymay-client'), 'error', ['paymay_payment' => true]);
+        return $order->get_checkout_payment_url();
     }
-    return $order->get_checkout_payment_url();
+    return '';
+}
+
+function paymay_client_redirect_paid_order(): void
+{
+    if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'GET' || !is_wc_endpoint_url('order-pay')) {
+        return;
+    }
+    $key = isset($_GET['key']) && is_string($_GET['key']) ? wp_unslash($_GET['key']) : '';
+    $order = wc_get_order(absint(get_query_var('order-pay')));
+    if ($order instanceof WC_Order && $order->get_payment_method() === 'paymay'
+        && paymay_client_paid_retry_destination($order, $key) !== '') {
+        nocache_headers();
+        paymay_client_clear_payment_notices();
+        wp_safe_redirect($order->get_checkout_order_received_url(), 303);
+        exit;
+    }
+}
+
+function paymay_client_paid_retry_destination(WC_Order $order, string $key): string
+{
+    return $key !== '' && hash_equals($order->get_order_key(), $key) && $order->is_paid()
+        ? $order->get_checkout_order_received_url()
+        : '';
+}
+
+function paymay_client_clear_payment_notices(): void
+{
+    $notices = wc_get_notices();
+    $legacy = [
+        __('Payment was unsuccessful. Please try again below.', 'paymay-client'),
+        __('Payment has not been confirmed yet. If you already paid, wait for confirmation before trying again.', 'paymay-client'),
+    ];
+    foreach ($notices as $type => $entries) {
+        $notices[$type] = array_values(array_filter($entries, static function (array $notice) use ($legacy): bool {
+            return empty($notice['data']['paymay_payment']) && !in_array($notice['notice'] ?? '', $legacy, true);
+        }));
+    }
+    wc_set_notices($notices);
+}
+
+function paymay_client_render_pending(WC_Order $order): void
+{
+    $check = isset($_GET['paymay_check']) && is_string($_GET['paymay_check']) ? min(5, absint($_GET['paymay_check'])) : 0;
+    $url = paymay_client_return_url($order);
+    $next = add_query_arg('paymay_check', $check + 1, $url);
+    status_header(200);
+    header('Content-Type: text/html; charset=UTF-8');
+    header('Referrer-Policy: same-origin');
+    ?>
+    <!doctype html>
+    <html <?php language_attributes(); ?>>
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title><?php esc_html_e('Checking your payment', 'paymay-client'); ?></title>
+        <?php if ($check < 5) : ?><meta http-equiv="refresh" content="3;url=<?php echo esc_url($next); ?>"><?php endif; ?>
+    </head>
+    <body>
+        <main>
+            <h1><?php esc_html_e('Checking your payment', 'paymay-client'); ?></h1>
+            <p><?php esc_html_e('If you already paid, wait for confirmation before trying again.', 'paymay-client'); ?></p>
+            <p><a href="<?php echo esc_url($url); ?>"><?php esc_html_e('Check payment status', 'paymay-client'); ?></a></p>
+        </main>
+    </body>
+    </html>
+    <?php
+    exit;
 }

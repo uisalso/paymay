@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paymay
  * Description: Receives external payment orders and uses the store's configured WooCommerce gateway.
- * Version: 0.1.3
+ * Version: 0.1.4
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  */
@@ -21,6 +21,7 @@ add_action('plugins_loaded', static function () {
     }
     require_once __DIR__ . '/orders.php';
     require_once __DIR__ . '/settings.php';
+    require_once __DIR__ . '/direct.php';
     require_once __DIR__ . '/zibal.php';
     add_action('rest_api_init', 'paymay_register_routes');
     add_action('template_redirect', 'paymay_checkout_route', 1);
@@ -197,8 +198,8 @@ function paymay_checkout_route(): void
             wp_die('This payment link is no longer available.', 'Paymay', ['response' => 410]);
         }
         $client = paymay_clients()[$order->get_meta('_paymay_client')];
-        if (!empty($client['direct_gateway']) && paymay_zibal_supports_direct((string) $order->get_meta('_paymay_gateway'))) {
-            paymay_zibal_checkout($order);
+        if (!empty($client['direct_gateway'])) {
+            paymay_direct_checkout($order);
         }
         wp_safe_redirect($order->get_checkout_payment_url());
         exit;

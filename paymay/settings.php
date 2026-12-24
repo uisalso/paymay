@@ -28,6 +28,22 @@ function paymay_admin_order_details(WC_Order $order): void
     echo '</div>';
 }
 
+function paymay_admin_webhook_settings(array $client = []): array
+{
+    $url = trim(wp_unslash($_POST['webhook'] ?? ''));
+    $secret = trim(wp_unslash($_POST['webhook_secret'] ?? ''));
+    if ($url === '') {
+        return ['webhook' => '', 'webhook_secret' => ''];
+    }
+    if ($secret === '' && $url === ($client['webhook'] ?? '')) {
+        $secret = $client['webhook_secret'] ?? '';
+    }
+    if (paymay_client_origin($url) === '' || !wp_http_validate_url($url) || !preg_match('/^[a-fA-F0-9]{64}$/D', $secret)) {
+        throw new InvalidArgumentException('A webhook needs a reachable HTTPS URL and a 64-digit hexadecimal signing key.');
+    }
+    return ['webhook' => $url, 'webhook_secret' => $secret];
+}
+
 function paymay_admin_page(): void
 {
     if (!current_user_can('manage_options')) {
@@ -45,7 +61,7 @@ function paymay_admin_page(): void
         : '';
 
     if ($action) {
-        check_admin_referer('paymay_settings');
+        check_admin_referer('paymay_settings', $action === 'webhook' ? '_paymay_webhook_nonce' : '_wpnonce');
         try {
             if ($action === 'general') {
                 $ttl = absint($_POST['ttl'] ?? 0);
@@ -64,12 +80,7 @@ function paymay_admin_page(): void
                     || !$product->is_virtual() || $product->managing_stock() || !isset($gateways[$gateway])) {
                     throw new InvalidArgumentException('Choose a name, HTTPS return origin, eligible product, and active online gateway.');
                 }
-                $webhook = trim(wp_unslash($_POST['webhook'] ?? ''));
-                $secret = trim(wp_unslash($_POST['webhook_secret'] ?? ''));
-                if ($webhook !== '' && (paymay_client_origin($webhook) === '' || !wp_http_validate_url($webhook)
-                    || !preg_match('/^[a-fA-F0-9]{64}$/D', $secret))) {
-                    throw new InvalidArgumentException('A webhook needs a reachable HTTPS URL and a 64-digit hexadecimal signing key.');
-                }
+                $webhook = paymay_admin_webhook_settings();
                 $id = bin2hex(random_bytes(6));
                 $new_key = 'pmk_' . $id . '_' . bin2hex(random_bytes(24));
                 $clients[$id] = [
@@ -78,15 +89,13 @@ function paymay_admin_page(): void
                     'origin' => $origin,
                     'product_id' => $product_id,
                     'gateway' => $gateway,
-                    'direct_gateway' => paymay_zibal_supports_direct($gateway) && isset($_POST['direct_gateway']),
+                    'direct_gateway' => isset($_POST['direct_gateway']),
                     'key_digest' => hash('sha256', $new_key),
                     'enabled' => true,
-                    'webhook' => $webhook,
-                    'webhook_secret' => $webhook !== '' ? $secret : '',
-                ];
+                ] + $webhook;
                 update_option('paymay_clients', $clients, false);
                 $message = 'Client added. Copy its key now.';
-            } elseif (in_array($action, ['toggle', 'rotate', 'delivery', 'delete'], true)) {
+            } elseif (in_array($action, ['toggle', 'rotate', 'delivery', 'webhook', 'delete'], true)) {
                 $id = sanitize_key(wp_unslash($_POST['client_id'] ?? ''));
                 if (!isset($clients[$id]) || !empty($clients[$id]['deleted_at'])) {
                     throw new InvalidArgumentException('Client not found.');
@@ -99,11 +108,11 @@ function paymay_admin_page(): void
                     $clients[$id]['key_digest'] = hash('sha256', $new_key);
                     $message = 'Key rotated. Copy the replacement key now.';
                 } elseif ($action === 'delivery') {
-                    if (!paymay_zibal_supports_direct($clients[$id]['gateway'])) {
-                        throw new InvalidArgumentException('Direct payment is available for Zibal.');
-                    }
                     $clients[$id]['direct_gateway'] = empty($clients[$id]['direct_gateway']);
                     $message = 'Payment flow updated.';
+                } elseif ($action === 'webhook') {
+                    $clients[$id] = array_replace($clients[$id], paymay_admin_webhook_settings($clients[$id]));
+                    $message = 'Webhook settings saved.';
                 } else {
                     // Keep the registered return origin and webhook for payments already issued.
                     $clients[$id]['enabled'] = false;
@@ -125,9 +134,8 @@ function paymay_admin_page(): void
     ?>
     <div class="wrap">
         <h1>Paymay</h1>
-        <p>REST API base URL <code><?php echo esc_html(untrailingslashit(rest_url('paymay/v1'))); ?></code></p>
+        <p>Payment center API URL <code><?php echo esc_html(untrailingslashit(rest_url('paymay/v1'))); ?></code></p>
         <p class="description">Copy the base URL and the client key into WooCommerce → Settings → Payments → Paymay on the client site. Copy the key when it appears after adding or rotating a client.</p>
-        <p>Payment API <code><?php echo esc_html(rest_url('paymay/v1/payments')); ?></code></p>
         <p>Store currency <strong><?php echo esc_html(get_woocommerce_currency()); ?></strong>. The payment amount must use this currency. If the client store uses a different currency, set its conversion multiplier.</p>
         <?php if ($message !== '') : ?>
             <div class="notice <?php echo $failed ? 'notice-error' : 'notice-success'; ?>">
@@ -154,11 +162,20 @@ function paymay_admin_page(): void
                             <input type="hidden" name="client_id" value="<?php echo esc_attr($client['id']); ?>">
                             <button class="button" name="paymay_action" value="toggle"><?php echo $client['enabled'] ? 'Pause' : 'Enable'; ?></button>
                             <button class="button" name="paymay_action" value="rotate">Rotate key</button>
-                            <?php if (paymay_zibal_supports_direct($client['gateway'])) : ?>
-                                <button class="button" name="paymay_action" value="delivery"><?php echo empty($client['direct_gateway']) ? 'Enable direct payment' : 'Use payment page'; ?></button>
-                            <?php endif; ?>
+                            <button class="button" name="paymay_action" value="delivery"><?php echo empty($client['direct_gateway']) ? 'Enable direct payment' : 'Use payment page'; ?></button>
                             <button class="button button-link-delete" name="paymay_action" value="delete" onclick="return confirm('Remove this client and revoke its connection key? Existing orders will be kept.');">Delete</button>
                         </form>
+                        <details>
+                            <summary>Webhook (<?php echo empty($client['webhook']) ? 'off' : 'configured'; ?>)</summary>
+                            <form method="post">
+                                <?php wp_nonce_field('paymay_settings', '_paymay_webhook_nonce'); ?>
+                                <input type="hidden" name="client_id" value="<?php echo esc_attr($client['id']); ?>">
+                                <p><label>Client webhook URL <input name="webhook" type="url" value="<?php echo esc_attr($client['webhook'] ?? ''); ?>"></label></p>
+                                <p><label>Signing key <input name="webhook_secret" type="password" maxlength="64" autocomplete="new-password"></label></p>
+                                <p class="description">Use the same signing key on both sites. Leave the key blank to retain it for the current URL. Clear the URL to turn the webhook off.</p>
+                                <button class="button" name="paymay_action" value="webhook">Save webhook</button>
+                            </form>
+                        </details>
                     </td>
                 </tr>
             <?php endforeach; ?>
@@ -178,8 +195,8 @@ function paymay_admin_page(): void
                         <option value="<?php echo esc_attr($gateway->id); ?>"><?php echo esc_html($gateway->get_title()); ?></option>
                     <?php endforeach; ?>
                 </select><p class="description">Choose the active online payment gateway that this client will use.</p></td></tr>
-                <tr><th>Payment flow</th><td><label><input name="direct_gateway" type="checkbox" value="1"> Send the customer directly to Zibal</label><p class="description">Applies when Zibal is selected. The shopper's browser opens Zibal without showing this store's WooCommerce payment page.</p></td></tr>
-                <tr><th><label for="pm-hook">Webhook URL</label></th><td><input id="pm-hook" name="webhook" type="url" class="regular-text"><p class="description">Optional HTTPS endpoint for confirmed payments. For Paymay Client, copy its Webhook URL from the client's payment settings.</p></td></tr>
+                <tr><th>Payment flow</th><td><label><input name="direct_gateway" type="checkbox" value="1"> Start the selected gateway directly</label><p class="description">Paymay follows the gateway's checkout redirect. If the gateway requires customer input on this store, WooCommerce shows the required payment form.</p></td></tr>
+                <tr><th><label for="pm-hook">Webhook URL</label></th><td><input id="pm-hook" name="webhook" type="url" class="regular-text"><p class="description">Optional. Copy the webhook URL from the client settings to notify the client of a confirmed payment even if the shopper closes their browser.</p></td></tr>
                 <tr><th><label for="pm-secret">Webhook signing key</label></th><td><input id="pm-secret" name="webhook_secret" type="password" class="regular-text" autocomplete="new-password" maxlength="64"><p class="description">Enter the same 64-character hexadecimal signing key on both sites if you use a webhook.</p></td></tr>
             </table>
             <button class="button button-primary" name="paymay_action" value="add">Add client</button>

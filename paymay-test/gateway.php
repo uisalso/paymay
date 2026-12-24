@@ -26,12 +26,13 @@ final class Paymay_Client_Gateway extends WC_Payment_Gateway
             'title' => ['title' => 'Checkout title', 'type' => 'text', 'default' => 'Paymay'],
             'description' => ['title' => 'Checkout description', 'type' => 'textarea',
                 'default' => 'Continue to the payment center to pay for your order.'],
-            'api_base' => ['title' => 'Payment center API URL', 'type' => 'url', 'default' => PAYMAY_CLIENT_DEFAULT_BASE],
+            'api_base' => ['title' => 'Payment center API URL', 'type' => 'url', 'default' => PAYMAY_CLIENT_DEFAULT_BASE,
+                'description' => 'Copy the base URL shown in the payment center’s Paymay settings. Paymay adds the endpoint paths automatically.'],
             'api_key' => ['title' => 'Client key', 'type' => 'password'],
             'conversion_multiplier' => ['title' => 'Currency conversion multiplier', 'type' => 'text', 'default' => '1',
                 'description' => 'Paymay multiplies the WooCommerce amount by this number. Use 1 when both stores use the same units. The payment center supplies its currency.'],
             'webhook_secret' => ['title' => 'Webhook signing key', 'type' => 'password',
-                'description' => 'Optional. Use the same key on the payment center. Webhook: ' . rest_url('paymay/v1/webhook')],
+                'description' => 'Optional. The webhook notifies this store when a payment is confirmed, even if the shopper closes their browser. Enter the same signing key on both sites and give the payment center this webhook URL: ' . rest_url('paymay/v1/webhook')],
         ];
     }
 

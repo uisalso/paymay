@@ -10,7 +10,10 @@ function wc_get_order($id) { return $GLOBALS['orders'][$id] ?? false; }
 function wc_get_checkout_url() { return 'https://center.example/checkout/'; }
 function nocache_headers() {}
 function __($message, $domain) { return $message; }
-function wc_add_notice($message, $type) { $GLOBALS['notice'] = [$message, $type]; }
+function wc_add_notice($message, $type, $data = []) { $GLOBALS['notice'] = [$message, $type, $data]; }
+function wc_get_notices() { return $GLOBALS['notices'] ?? []; }
+function wc_set_notices($notices) { $GLOBALS['notices'] = $notices; }
+function apply_filters($hook, $value, ...$args) { return $value; }
 function add_filter($hook, $callback, $priority) { $GLOBALS['filters'][$hook] = $callback; }
 function add_query_arg($args, $url) { return $url . '?' . http_build_query($args); }
 
@@ -24,13 +27,28 @@ class WC_Order
     public function update_meta_data($key, $value) { $this->meta[$key] = $value; }
     public function save_meta_data() {}
     public function get_order_key() { return 'wc_order_test'; }
+    public function get_id() { return 42; }
     public function get_payment_method() { return 'WC_Gateway_Zibal'; }
     public function needs_payment() { return $this->needs_payment; }
+    public function is_paid() { return !$this->needs_payment; }
     public function get_checkout_payment_url() { return 'https://shop.example/checkout/order-pay/23/'; }
     public function get_checkout_order_received_url() { return 'https://shop.example/checkout/order-received/23/'; }
 }
 
+class WC_Payment_Gateway
+{
+    public $result;
+    public $order_id;
+
+    public function process_payment($order_id)
+    {
+        $this->order_id = $order_id;
+        return $this->result;
+    }
+}
+
 require __DIR__ . '/../paymay/paymay.php';
+require __DIR__ . '/../paymay/direct.php';
 require __DIR__ . '/../paymay/zibal.php';
 require __DIR__ . '/../paymay-test/checkout.php';
 
@@ -78,7 +96,26 @@ $_GET = ['paymay_id' => $id, 'paymay_return' => 'failed'];
 check(paymay_client_return_destination($order) === $order->get_checkout_payment_url()
     && $notice[1] === 'error', 'Show an unsuccessful payment with a retry on the source order');
 $_GET['paymay_id'] = 'unrelated';
-check(paymay_client_return_destination($order) === $order->get_checkout_payment_url()
-    && $notice[1] === 'notice', 'An unrelated return signal does not show a failure');
+check(paymay_client_return_destination($order) === '', 'An unrelated return signal leaves the user on the confirmation check');
+$_GET = ['paymay_id' => $id, 'paymay_return' => 'paid'];
+check(paymay_client_return_destination($order) === '', 'A paid browser hint waits for backend confirmation before redirecting');
+$notices = [
+    'error' => [['notice' => 'An unrelated checkout message'], ['notice' => $notice[0], 'data' => $notice[2]]],
+];
 $order->needs_payment = false;
 check(paymay_client_return_destination($order) === $order->get_checkout_order_received_url(), 'A settled order shows the order confirmation');
+check($notices['error'] === [['notice' => 'An unrelated checkout message']], 'Clear stale Paymay notices and retain other notices');
+check(paymay_client_paid_retry_destination($order, $order->get_order_key()) === $order->get_checkout_order_received_url(),
+    'An already-paid order bypasses the stale retry page');
+check(paymay_client_paid_retry_destination($order, 'wrong') === '', 'A stale retry cannot redirect without the order key');
+
+$gateway = new WC_Payment_Gateway();
+$gateway->result = ['result' => 'success', 'redirect' => 'https://provider.example/pay/42#session'];
+check(paymay_process_direct_gateway($order, $gateway) === $gateway->result['redirect'] && $gateway->order_id === 42,
+    'A non-Zibal gateway uses the regular WooCommerce payment redirect');
+$gateway->result = ['result' => 'success', 'redirect' => 'https://center.example/checkout/order-pay/42/?key=example'];
+check(paymay_process_direct_gateway($order, $gateway) === $gateway->result['redirect'], 'Preserve a gateway-requested WooCommerce receipt step');
+$gateway->result = ['result' => 'success', 'redirect' => 'http://provider.example/pay/42'];
+check(paymay_process_direct_gateway($order, $gateway) === '', 'Reject a non-HTTPS payment destination');
+$gateway->result = ['result' => 'failure', 'redirect' => 'https://provider.example/pay/42'];
+check(paymay_process_direct_gateway($order, $gateway) === '', 'Reject a redirect from an unsuccessful gateway start');
