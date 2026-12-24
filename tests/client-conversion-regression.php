@@ -51,6 +51,10 @@ check(paymay_client_settings()['multiplier'] === '1', 'Default multiplier is one
 $order = new WC_Order();
 $payment = paymay_client_payload($order, ['currency' => 'IRT', 'scale' => 0, 'multiplier' => '100000']);
 check($payment['amount'] === 1100000 && $payment['currency'] === 'IRT', 'Convert order into center currency');
+check($payment['scale'] === 0, 'Send the scale alongside the final amount');
+$custom_currency = paymay_client_payload($order, ['currency' => 'TOKN', 'scale' => 8, 'multiplier' => '45']);
+check($custom_currency['amount'] === 49500000000 && $custom_currency['currency'] === 'TOKN' && $custom_currency['scale'] === 8,
+    'Support a custom currency and amounts supplied at up to eight decimal places');
 check($payment['order']['metadata']['source_currency'] === 'EUR' && $payment['order']['metadata']['source_total'] === '11', 'Preserve the original WooCommerce total');
 check($payment['order']['billing']['phone'] === '09000000000' && $payment['order']['shipping']['first_name'] === 'Ali', 'Forward billing and separate shipping');
 check($payment['order']['items'][0]['quantity'] === 2 && $payment['order']['items'][0]['line_total'] === 700000

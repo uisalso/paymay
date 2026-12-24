@@ -80,7 +80,10 @@ function paymay_client_convert($value, string $multiplier, int $minor_scale): in
         $product .= str_repeat('0', -$drop);
     }
     $product = ltrim($product, '0') ?: '0';
-    if (strlen($product) > 10 || (int) $product + (int) $round_up > 4000000000) {
+    $limit = (string) min(9007199254740991, intdiv(PHP_INT_MAX, 100));
+    if (strlen($product) > strlen($limit)
+        || (strlen($product) === strlen($limit) && strcmp($product, $limit) > 0)
+        || ($round_up && $product === $limit)) {
         throw new InvalidArgumentException('The converted amount exceeds the Paymay limit.');
     }
     return (int) $product + (int) $round_up;
@@ -117,7 +120,7 @@ function paymay_client_configuration(array $settings): array
     $data = paymay_client_remote($settings, 'GET', '/configuration');
     $currency = $data['currency'] ?? '';
     $scale = $data['scale'] ?? null;
-    if (!is_string($currency) || !preg_match('/^[A-Z]{3}$/D', $currency) || !is_int($scale) || $scale < 0 || $scale > 3) {
+    if (!is_string($currency) || trim($currency) === '' || !is_int($scale) || $scale < 0 || $scale > 8) {
         throw new RuntimeException('The Paymay center did not return valid currency settings.');
     }
     return ['currency' => $currency, 'scale' => $scale];
@@ -209,6 +212,7 @@ function paymay_client_payload(WC_Order $order, array $quote): array
         'external_id' => paymay_client_reference($order->get_id()),
         'amount' => $amount,
         'currency' => $currency,
+        'scale' => $quote['scale'],
         'return_url' => paymay_client_return_url($order),
         'order' => $details,
     ];
@@ -259,6 +263,7 @@ function paymay_client_start(int $order_id): string
                 'external_id' => $payload['external_id'],
                 'amount' => $payload['amount'],
                 'currency' => $payload['currency'],
+                'scale' => $payload['scale'],
                 'api_base' => $settings['api_base'],
                 'multiplier' => $quote['multiplier'],
             ] + $source;
@@ -287,7 +292,8 @@ function paymay_client_result_matches(array $payment, array $expected): bool
     $id = $payment['id'] ?? '';
     return is_string($id) && preg_match('/^pym_[1-9][0-9]*_[a-f0-9]{24}$/D', $id)
         && $id === $expected['id'] && ($payment['external_id'] ?? '') === $expected['external_id']
-        && ($payment['amount'] ?? null) === $expected['amount'] && ($payment['currency'] ?? '') === $expected['currency'];
+        && ($payment['amount'] ?? null) === $expected['amount'] && ($payment['currency'] ?? '') === $expected['currency']
+        && (!array_key_exists('scale', $payment) || !isset($expected['scale']) || $payment['scale'] === $expected['scale']);
 }
 
 function paymay_client_source_matches(WC_Order $order, array $expected): bool
@@ -296,6 +302,7 @@ function paymay_client_source_matches(WC_Order $order, array $expected): bool
         return $order->get_currency() === $expected['source_currency']
             && paymay_client_decimal((string) $order->get_total()) === $expected['source_total'];
     }
+    // Older clients saved only the currency and amount for EUR, IRR and IRT.
     return $order->get_currency() === $expected['currency']
         && paymay_client_convert($order->get_total(), '1', $expected['currency'] === 'EUR' ? 2 : 0) === $expected['amount'];
 }

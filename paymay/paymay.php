@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Paymay
  * Description: Receives external payment orders and uses the store's configured WooCommerce gateway.
- * Version: 0.1.4
+ * Version: 0.1.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
  */
@@ -23,6 +23,7 @@ add_action('plugins_loaded', static function () {
     require_once __DIR__ . '/settings.php';
     require_once __DIR__ . '/direct.php';
     require_once __DIR__ . '/zibal.php';
+    add_action('init', 'paymay_initialize_amount_scale');
     add_action('rest_api_init', 'paymay_register_routes');
     add_action('template_redirect', 'paymay_checkout_route', 1);
     add_filter('woocommerce_available_payment_gateways', 'paymay_limit_gateway');
@@ -60,12 +61,12 @@ function paymay_read_configuration(WP_REST_Request $request)
 {
     $client = paymay_api_client($request);
     $currency = get_woocommerce_currency();
-    $scale = paymay_currency_scale($currency);
+    $scale = paymay_store_scale();
     if (!$client || !$client['enabled']) {
         return paymay_error('client_paused', 'This payment client is paused.', 403);
     }
-    if ($scale === null) {
-        return paymay_error('payment_unavailable', 'The store currency is unsupported.', 503);
+    if ($scale === null || !isset(get_woocommerce_currencies()[$currency])) {
+        return paymay_error('payment_unavailable', 'Check the store currency and Paymay decimal places.', 503);
     }
     return new WP_REST_Response(['currency' => $currency, 'scale' => $scale], 200, ['Cache-Control' => 'no-store']);
 }
@@ -115,10 +116,50 @@ function paymay_client_origin(string $url): string
     return 'https://' . strtolower($parts['host']) . ($port === 443 ? '' : ':' . $port);
 }
 
-function paymay_currency_scale(string $currency): ?int
+function paymay_legacy_scale(string $currency): ?int
 {
     $scales = ['EUR' => 2, 'IRR' => 0, 'IRT' => 0];
     return $scales[$currency] ?? null;
+}
+
+function paymay_initialize_amount_scale(): void
+{
+    if (get_option('paymay_amount_scale') !== false) {
+        return;
+    }
+    // Keep the published amount units for centers created before scale was configurable.
+    $legacy = paymay_clients() ? paymay_legacy_scale(get_woocommerce_currency()) : null;
+    $choice = $legacy === null ? 'woocommerce' : (string) $legacy;
+    add_option('paymay_amount_scale', $choice, '', false);
+}
+
+function paymay_wc_scale(): int
+{
+    return max(0, min(8, wc_get_price_decimals()));
+}
+
+function paymay_parse_scale($value): ?int
+{
+    if ((!is_int($value) && !is_string($value)) || !preg_match('/^[0-8]$/D', (string) $value)) {
+        return null;
+    }
+    return (int) $value;
+}
+
+function paymay_store_scale(): ?int
+{
+    $setting = get_option('paymay_amount_scale', 'woocommerce');
+    if ($setting === 'woocommerce') {
+        return paymay_wc_scale();
+    }
+    $scale = paymay_parse_scale($setting);
+    return $scale !== null && $scale <= paymay_wc_scale() ? $scale : null;
+}
+
+function paymay_order_scale(WC_Order $order): ?int
+{
+    $stored = $order->get_meta('_paymay_scale');
+    return $stored === '' ? paymay_legacy_scale((string) $order->get_meta('_paymay_currency')) : paymay_parse_scale($stored);
 }
 
 function paymay_price(int $amount, int $scale): string
@@ -163,6 +204,7 @@ function paymay_payment_data(WC_Order $order): array
         'status' => $paid ? 'paid' : ($order->has_status('cancelled') ? 'canceled' : ($expires <= time() ? 'expired' : 'pending')),
         'amount' => (int) $order->get_meta('_paymay_amount'),
         'currency' => $order->get_meta('_paymay_currency'),
+        'scale' => paymay_order_scale($order),
         'payment_url' => paymay_signed_link($order),
         'expires_at' => gmdate(DATE_ATOM, $expires),
         'paid_at' => $paid ? gmdate(DATE_ATOM, $order->get_date_paid()->getTimestamp()) : null,
@@ -241,8 +283,11 @@ function paymay_redirect_back(WC_Order $order, string $outcome): void
 function paymay_order_payable(WC_Order $order): bool
 {
     $client = paymay_clients()[$order->get_meta('_paymay_client')] ?? null;
+    $scale = paymay_order_scale($order);
     return $client && $client['enabled'] && $order->needs_payment()
         && strpos($order->get_order_key(), 'wc_order_paymay_') !== 0
+        && $order->get_currency() === get_woocommerce_currency()
+        && $scale !== null && $scale <= paymay_wc_scale()
         && (int) $order->get_meta('_paymay_expires') > time();
 }
 
@@ -278,13 +323,14 @@ function paymay_render_summary(): void
         return;
     }
     $details = $order->get_meta('_paymay_order_data');
-    if (empty($details['items'])) {
+    $scale = paymay_order_scale($order);
+    if (empty($details['items']) || $scale === null) {
         return;
     }
     echo '<div class="paymay-summary"><strong>Order summary</strong><ul>';
     foreach ($details['items'] as $item) {
         $line_amount = isset($item['line_total'])
-            ? ' · ' . paymay_price($item['line_total'] + ($item['line_tax'] ?? 0), paymay_currency_scale($order->get_currency())) . ' ' . $order->get_currency()
+            ? ' · ' . paymay_price($item['line_total'] + ($item['line_tax'] ?? 0), $scale) . ' ' . $order->get_currency()
             : '';
         printf('<li>%s × %d%s</li>', esc_html($item['name']), $item['quantity'], esc_html($line_amount));
     }

@@ -41,7 +41,7 @@ function paymay_optional_text(array $input, string $key, int $max = 500): string
 
 function paymay_nonnegative_int($value): bool
 {
-    return is_int($value) && $value >= 0 && $value <= 4000000000;
+    return is_int($value) && $value >= 0 && $value <= min(9007199254740991, intdiv(PHP_INT_MAX, 100));
 }
 
 function paymay_details(array $input, int $amount): array
@@ -158,13 +158,12 @@ function paymay_details(array $input, int $amount): array
 
 function paymay_total_matches(WC_Order $order): bool
 {
-    $scale = paymay_currency_scale((string) $order->get_meta('_paymay_currency'));
+    $scale = paymay_order_scale($order);
     if ($scale === null) {
         return false;
     }
-    $decimals = max(wc_get_price_decimals(), $scale);
     $expected = paymay_price((int) $order->get_meta('_paymay_amount'), $scale);
-    return wc_format_decimal($order->get_total(), $decimals) === wc_format_decimal($expected, $decimals);
+    return wc_format_decimal($order->get_total(), false, true) === wc_format_decimal($expected, false, true);
 }
 
 function paymay_wc_order_key(string $digest): string
@@ -214,12 +213,14 @@ function paymay_create_payment(WP_REST_Request $request)
         return paymay_error('invalid_request', 'Send a JSON payment object.', 400);
     }
     $external_id = $data['external_id'] ?? '';
-    $currency = $data['currency'] ?? '';
+    $requested_currency = $data['currency'] ?? null;
+    $requested_scale = $data['scale'] ?? null;
     $amount = $data['amount'] ?? 0;
     $return_url = $data['return_url'] ?? '';
     $ttl = $data['expires_in'] ?? (int) get_option('paymay_default_ttl', 900);
     if (!is_string($external_id) || !preg_match('/^[a-zA-Z0-9_.-]{1,120}$/D', $external_id)
-        || !is_string($currency) || paymay_currency_scale($currency) === null
+        || ($requested_currency !== null && (!is_string($requested_currency) || $requested_currency === ''))
+        || ($requested_scale !== null && (!is_int($requested_scale) || paymay_parse_scale($requested_scale) === null))
         || !paymay_nonnegative_int($amount) || $amount < 1
         || !is_int($ttl) || $ttl < 60 || $ttl > 604800
         || !is_array($data['order'] ?? [])) {
@@ -234,7 +235,6 @@ function paymay_create_payment(WP_REST_Request $request)
         return paymay_error('invalid_request', $exception->getMessage(), 400);
     }
 
-    $fingerprint = hash('sha256', wp_json_encode([$amount, $currency, $data['expires_in'] ?? null, $return_url, $details]));
     $digest = hash_hmac('sha256', 'paymay-order:' . $client['id'] . ':' . $external_id, wp_salt('auth'));
     $order_key = paymay_wc_order_key($digest);
     $lock = 'paymay_' . substr(hash('sha256', $wpdb->prefix . ':' . $digest), 0, 52);
@@ -244,6 +244,16 @@ function paymay_create_payment(WP_REST_Request $request)
     }
     try {
         $order = paymay_find_payment_order($order_key, $digest, $client['id'], $external_id);
+        $store_currency = get_woocommerce_currency();
+        $currency = $requested_currency ?? ($order ? $order->get_meta('_paymay_currency') : $store_currency);
+        $scale = $order ? paymay_order_scale($order) : paymay_store_scale();
+        if ($scale === null) {
+            return paymay_error('payment_unavailable', 'Check the Paymay decimal places.', 503);
+        }
+        if ($requested_scale !== null && $requested_scale !== $scale) {
+            return paymay_error('payment_scale_mismatch', 'The requested decimal places do not match this payment.', 409);
+        }
+        $fingerprint = hash('sha256', wp_json_encode([$amount, $currency, $data['expires_in'] ?? null, $return_url, $details]));
         if ($order instanceof WC_Order) {
             if (!hash_equals((string) $order->get_meta('_paymay_fingerprint'), $fingerprint)) {
                 return paymay_error('external_id_conflict', 'A payment exists with different parameters.', 409);
@@ -263,11 +273,15 @@ function paymay_create_payment(WP_REST_Request $request)
         $gateways = WC()->payment_gateways()->payment_gateways();
         $gateway = $gateways[$client['gateway']] ?? null;
         $product = wc_get_product((int) $client['product_id']);
+        if ($currency !== $store_currency) {
+            return paymay_error('payment_currency_mismatch', 'Send the final amount in the payment center currency.', 409);
+        }
         if (!$gateway || $gateway->enabled !== 'yes' || !$product || !$product->is_type('simple')
-            || !$product->is_virtual() || $product->managing_stock() || $currency !== get_woocommerce_currency()) {
+            || !$product->is_virtual() || $product->managing_stock() || !isset(get_woocommerce_currencies()[$store_currency])
+            || $scale > paymay_wc_scale()) {
             return paymay_error('payment_unavailable', 'Check the client product, WooCommerce currency and gateway.', 503);
         }
-        $price = paymay_price($amount, paymay_currency_scale($currency));
+        $price = paymay_price($amount, $scale);
         if (!$order instanceof WC_Order) {
             $order = new WC_Order();
             $order->set_order_key($order_key);
@@ -285,6 +299,7 @@ function paymay_create_payment(WP_REST_Request $request)
             $order->update_meta_data('_paymay_external_id', $external_id);
             $order->update_meta_data('_paymay_amount', $amount);
             $order->update_meta_data('_paymay_currency', $currency);
+            $order->update_meta_data('_paymay_scale', $scale);
             $order->update_meta_data('_paymay_return', $return_url);
             $order->update_meta_data('_paymay_expires', time() + $ttl);
             $order->update_meta_data('_paymay_fingerprint', $fingerprint);
@@ -320,6 +335,7 @@ function paymay_create_payment(WP_REST_Request $request)
 
 function paymay_add_private_note(WC_Order $order, array $details): void
 {
+    $scale = paymay_order_scale($order);
     $marker = 'Paymay · ' . $order->get_meta('_paymay_external_id');
     foreach (wc_get_order_notes(['order_id' => $order->get_id(), 'type' => 'internal']) as $note) {
         if (strtok($note->content, "\n") === $marker) {
@@ -332,9 +348,9 @@ function paymay_add_private_note(WC_Order $order, array $details): void
         if ($item['sku'] !== '') {
             $line .= ' (' . $item['sku'] . ')';
         }
-        if (isset($item['line_total'])) {
+        if ($scale !== null && isset($item['line_total'])) {
             $total = $item['line_total'] + ($item['line_tax'] ?? 0);
-            $line .= ' · ' . paymay_price($total, paymay_currency_scale($order->get_currency())) . ' ' . $order->get_currency();
+            $line .= ' · ' . paymay_price($total, $scale) . ' ' . $order->get_currency();
         }
         $lines[] = $line;
     }

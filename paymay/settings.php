@@ -68,7 +68,13 @@ function paymay_admin_page(): void
                 if ($ttl < 60 || $ttl > 604800) {
                     throw new InvalidArgumentException('Choose an expiry between 60 and 604800 seconds.');
                 }
+                $scale_setting = wp_unslash($_POST['amount_scale'] ?? '');
+                $scale = paymay_parse_scale($scale_setting);
+                if ($scale_setting !== 'woocommerce' && ($scale === null || $scale > paymay_wc_scale())) {
+                    throw new InvalidArgumentException('Choose WooCommerce decimals or a supported number of decimal places.');
+                }
                 update_option('paymay_default_ttl', $ttl, false);
+                update_option('paymay_amount_scale', $scale_setting, false);
                 $message = 'General settings saved.';
             } elseif ($action === 'add') {
                 $name = sanitize_text_field(wp_unslash($_POST['client_name'] ?? ''));
@@ -131,12 +137,21 @@ function paymay_admin_page(): void
     $visible_clients = array_filter($clients, static function (array $client): bool {
         return empty($client['deleted_at']);
     });
+    $scale_setting = get_option('paymay_amount_scale', 'woocommerce');
+    $scale = paymay_store_scale();
     ?>
     <div class="wrap">
         <h1>Paymay</h1>
         <p>Payment center API URL <code><?php echo esc_html(untrailingslashit(rest_url('paymay/v1'))); ?></code></p>
         <p class="description">Copy the base URL and the client key into WooCommerce → Settings → Payments → Paymay on the client site. Copy the key when it appears after adding or rotating a client.</p>
-        <p>Store currency <strong><?php echo esc_html(get_woocommerce_currency()); ?></strong>. The payment amount must use this currency. If the client store uses a different currency, set its conversion multiplier.</p>
+        <p>Store currency <strong><?php echo esc_html(get_woocommerce_currency()); ?></strong>.
+            <?php if ($scale !== null) : ?>
+                API decimal places <strong><?php echo esc_html((string) $scale); ?></strong>.
+                Send the final amount in the center's units. For example, <?php echo esc_html(paymay_price(1234, $scale)); ?> is sent as <code>1234</code>.
+            <?php else : ?>
+                Adjust the Paymay decimal places in General settings.
+            <?php endif; ?>
+        </p>
         <?php if ($message !== '') : ?>
             <div class="notice <?php echo $failed ? 'notice-error' : 'notice-success'; ?>">
                 <p><?php echo esc_html($message); ?></p>
@@ -204,6 +219,15 @@ function paymay_admin_page(): void
         <h2>General settings</h2>
         <form method="post">
             <?php wp_nonce_field('paymay_settings'); ?>
+            <p><label for="pm-amount-scale">API decimal places</label>
+                <select id="pm-amount-scale" name="amount_scale">
+                    <option value="woocommerce" <?php selected($scale_setting, 'woocommerce'); ?>>Use WooCommerce decimals (<?php echo esc_html((string) paymay_wc_scale()); ?>)</option>
+                    <?php for ($decimals = 0; $decimals <= paymay_wc_scale(); $decimals++) : ?>
+                        <option value="<?php echo esc_attr((string) $decimals); ?>" <?php selected($scale_setting, (string) $decimals); ?>><?php echo esc_html((string) $decimals); ?></option>
+                    <?php endfor; ?>
+                </select>
+            </p>
+            <p class="description">Choose 0 for whole amounts. The API reports this setting in <code>GET /configuration</code>. A change applies to new payments.</p>
             <p><label for="pm-ttl">Default link expiry in seconds</label>
                 <input id="pm-ttl" name="ttl" type="number" min="60" max="604800" value="<?php echo (int) get_option('paymay_default_ttl', 900); ?>">
             </p>
